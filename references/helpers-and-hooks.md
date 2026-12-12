@@ -57,7 +57,7 @@ python3 "$SKILL_ROOT/scripts/project_workflow.py" adopt-state --root "$PROJECT_R
 
 命令和路径只是示例，使用项目真实可运行的检查；缺少文件即失败。`phase` 为 explore/shape/build/repair/recover/deliver，`status` 为 active/needs-user/blocked/paused/ready/done。`verification.level` 为 none/targeted/integration/release。无自动检查时 checks/inputs 留空并记录实际人工验收，不为凑数编造检查。
 
-自动探测按 JSON frontmatter 的 `workflow` 标记识别 `docs/CURRENT.md`、`docs/PROJECT.md`、`CURRENT.md`，跳过经由符号链接的候选。普通文档可继续人工维护。自定义路径要在项目入口和 Hook 配置中保持一致。状态与证据文件以 UTF-8 读写。所有状态、证据和声明输入必须在项目根目录内，显式指定的状态和证据路径同样不得经过符号链接。把生成的 `.project-workflow/` 加入适用的忽略规则前先检查现有约定。原始日志可能含项目信息，提交或上传须按当前授权处理。
+通用脚本仅接收 `workflow` 为 `dev_co` 或 `start-software-project` 的 v1 状态，全文上限 128,000 字符。先检查格式和规模，其他协议用项目原生入口，不能靠指定 `--state` 绕过格式或大小校验。自动探测按 JSON frontmatter 的 `workflow` 标记识别 `docs/CURRENT.md`、`docs/PROJECT.md`、`CURRENT.md`，跳过经由符号链接的候选。普通文档可继续人工维护。自定义路径要在项目入口和 Hook 配置中保持一致。状态与证据文件以 UTF-8 读写。所有状态、证据和声明输入必须在项目根目录内，显式指定的状态和证据路径同样不得经过符号链接。把生成的 `.project-workflow/` 加入适用的忽略规则前先检查现有约定。原始日志可能含项目信息，提交或上传须按当前授权处理。
 
 可选字段：`brief_sections` 在 frontmatter 顶层指定现有二级章节的实际标题列表；默认选择本轮目标、验收标准、项目约束、当前决定、代码导航、推进约定、最近验证、下一步。它只决定恢复摘要，不决定意图指纹的排除范围。需要自定义进展标题时使用下述 `non_intent_sections`。
 

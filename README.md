@@ -137,13 +137,10 @@ Codex 通常使用 `~/.codex/AGENTS.md`，Claude Code 使用 `~/.claude/CLAUDE.m
 ```markdown
 ### Development Skill Routing
 
-- Choose `dev_co` by the current task's intent: load it for scoping a software/system product to build, sustained feature development, complex or multi-step repairs, and development recovery or handoff. Building or refactoring an evaluation system qualifies; verification of the current development increment stays within that workflow.
-- Do not auto-load `dev_co` for standalone evaluations, benchmarks or model comparisons, results analysis, reports or research, code questions or one-off reviews, throwaway scripts, or small isolated text/configuration/bug fixes. A software repository, code execution, a current-state file, or previous `dev_co` use is not sufficient. Follow applicable project requirements without starting this workflow. Honor explicit invocation, opt-out, and a user-selected primary workflow.
-- When applicable, load it before substantive development using the host's native skill-invocation tool, or read its installed `SKILL.md`. Resolve the catalog path, falling back to `~/.codex/skills/dev_co/SKILL.md` or `~/.claude/skills/dev_co/SKILL.md`; do not rely solely on implicit matching. Reuse loaded content, reloading only after changes or context loss; read references only as needed.
-- Select methods and specialist skills on the user's behalf. Mixed development tasks enter `dev_co` first; pass a concrete UI subtask to an available `compose-ui-kit` entrypoint. Reassess current capability needs when the goal, implementation domain, verification phase, or evidence changes, rather than scanning all skills each turn.
-- Route standalone anti-fallback diff cleanups directly to an available `de-slop`. Within `dev_co`, use it once for non-trivial logic changes before final verification, scoped to the current diff and new source files. Use report-only mode in read-only turns.
-- Carry forward the concrete goal, scope, confirmed constraints, existing artifacts, and required evidence. Do not replace a task with a bare skill menu or repeat settled discovery. Return results to the original task and keep each artifact authoritative in one place.
-- Respect every skill's explicit-only invocation policy. A reference from another skill or workflow does not authorize starting it; use the host's supported loader only after the user selects that workflow.
+- Use `dev_co` for product scoping, continued development, complex repairs and handoffs. Handle standalone analysis, benchmarks, reviews, scripts and isolated edits directly. Respect the user's chosen workflow.
+- Follow the project's existing state and verification protocol. Use the host's skill catalog, never inferred installation paths. Bring in one specialist for a concrete gap, such as `compose-ui-kit` for a substantive UI task.
+- Route standalone anti-fallback diff cleanups directly to an available `de-slop`. During development, use it before final verification for risky defaults, redundant checks, error swallowing or a complex change. Preserve report-only scope.
+- Respect explicit-only invocation policies. A reference to a skill does not authorize invoking it or performing external actions.
 ```
 
 权限和指令优先级仍由宿主决定。本技能内的 `lfg`、`review`、`qa` 和其他设为显式调用的技能只在用户明确选用时加载；安装 dev_co 不会修改其他技能自身的自动调用设置。已有技能存在冲突时，需要分别检查其入口和配置。
@@ -152,7 +149,7 @@ Codex 通常使用 `~/.codex/AGENTS.md`，Claude Code 使用 `~/.claude/CLAUDE.m
 
 ## 项目记忆放哪里
 
-优先沿用项目已有的记录或任务系统。持续开发、交接确实需要，而项目又没有当前记录时，才补 `docs/CURRENT.md`。
+已有项目以自己的状态读取方式和验收命令为准。先核对格式，再决定是否使用通用脚本。记录较长时优先提取本次增量、最新决定和证据缺口。仅在持续开发、交接确实需要且项目没有当前记录时，才补 `docs/CURRENT.md`。
 
 ```text
 AGENTS.md / CLAUDE.md   项目命令、约束，以及当前记录的入口
