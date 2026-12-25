@@ -204,6 +204,26 @@ class RepositoryGateTests(ProjectFixture):
         self.assertFalse(self.gate()["ready"])
         self.assertIn("失效引用", " ".join(self.gate()["reasons"]))
 
+    def test_gate_surfaces_policy_warnings_and_blocks_unreviewed_protected_edits(self):
+        self.policy["paths"]["check.py"] = "verification script"
+        self.policy["protected"] = ["check.py"]
+        (self.root / repository.POLICY).write_text(json.dumps(self.policy), encoding="utf-8")
+        # 规则变更且新启用 protected：先要求核对受保护基线，同时顶层透出 warnings。
+        self.assertTrue(self.verify()["verification_ready"])
+        gated = self.gate()
+        self.assertFalse(gated["ready"])
+        self.assertTrue(any("仓库规则已相对基线变更" in w for w in gated.get("warnings", [])))
+        self.assertTrue(any("受保护基线已变更" in r for r in gated["reasons"]))
+        repository.review(self.root, repository.POLICY, None, "纳入检查脚本基线保护。",
+                          scope="work", protected=True)
+        passed = self.gate()
+        self.assertTrue(passed["ready"])
+        self.assertTrue(any("仓库规则已相对基线变更" in w for w in passed.get("warnings", [])))
+        repository.checkpoint(self.root, scope="work")
+        clean = self.gate()
+        self.assertTrue(clean["ready"])
+        self.assertNotIn("warnings", clean)
+
 
 if __name__ == "__main__":
     unittest.main()

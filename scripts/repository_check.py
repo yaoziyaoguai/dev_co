@@ -19,6 +19,7 @@ import workflow_files as workflow
 POLICY = "devco-repository.json"
 BASELINE = workflow.REPOSITORY_BASELINE
 REVIEWS = ".project-workflow/repository-reviews.json"
+PROTECTED_REVIEW = "@protected"
 LINK_DESTINATION = r"\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))*))(?:\s+[^\n)]*)?\)"
 
 
@@ -69,7 +70,7 @@ def path_names(root: Path, values: object, *, directories: bool = False) -> list
 
 def load_policy(root: Path, name: str) -> dict:
     policy = load_json(root, name)
-    fields = {"schema", "paths", "required", "links", "updates", "ignore", "check_anchors"}
+    fields = {"schema", "paths", "required", "links", "updates", "protected", "ignore", "check_anchors"}
     if policy.get("schema") != 1 or set(policy) - fields:
         raise workflow.WorkflowError("仓库规则 schema 必须为 1，且不能含未知字段。")
     if "check_anchors" in policy and not isinstance(policy["check_anchors"], bool):
@@ -78,16 +79,17 @@ def load_policy(root: Path, name: str) -> dict:
     if not isinstance(paths, dict) or not paths or not all(isinstance(v, str) and v.strip() for v in paths.values()):
         raise workflow.WorkflowError("paths 需要将文件/目录路径映射到具体职责。")
     path_names(root, list(paths), directories=True)
-    for key in ("required", "links", "ignore"):
-        path_names(root, policy.get(key, []), directories=key == "ignore")
+    for key in ("required", "links", "protected", "ignore"):
+        path_names(root, policy.get(key, []), directories=key in {"protected", "ignore"})
     rules = policy.get("updates", [])
     if not isinstance(rules, list):
         raise workflow.WorkflowError("updates 必须是列表。")
     ids = set()
     for rule in rules:
         if (not isinstance(rule, dict) or set(rule) != {"id", "inputs", "documents"}
-                or not isinstance(rule["id"], str) or not rule["id"].strip() or rule["id"] in ids):
-            raise workflow.WorkflowError("每条更新规则需要唯一 id、inputs 和 documents。")
+                or not isinstance(rule["id"], str) or not rule["id"].strip()
+                or rule["id"] == PROTECTED_REVIEW or rule["id"] in ids):
+            raise workflow.WorkflowError("每条更新规则需要唯一 id（不得使用保留名 @protected）、inputs 和 documents。")
         ids.add(rule["id"])
         if not path_names(root, rule["inputs"], directories=True) or not path_names(root, rule["documents"]):
             raise workflow.WorkflowError("更新规则的输入和文档不能为空。")
@@ -235,7 +237,11 @@ def observe(root: Path, policy: dict) -> dict:
     inputs = {rule["id"]: fingerprints(root, [f for f in files if matches(f, rule["inputs"])])
               for rule in policy.get("updates", [])}
     documents = fingerprints(root, [p for rule in policy.get("updates", []) for p in rule["documents"]])
+    protected_rules = policy.get("protected", [])
+    protected_targets = [f for f in files if matches(f, protected_rules)]
+    protected_targets.extend(p for p in protected_rules if not p.endswith("/"))
     return {"files": files, "inputs": inputs, "documents": documents,
+            "protected": fingerprints(root, protected_targets),
             "broken_links": broken_links(root, policy.get("links", []), check_anchors=policy.get("check_anchors", False))}
 
 
@@ -305,8 +311,50 @@ def pending_documents(rule: dict, baseline: dict, observed: dict) -> list[str]:
             or observed["documents"].get(p) == baseline["documents"][p]]
 
 
+def protected_state(root: Path, policy: dict, baseline: dict,
+                    observed: dict) -> tuple[list[str], dict[str, str | None]]:
+    current_rules = list(policy.get("protected", []))
+    has_baseline_field = "protected" in baseline
+    baseline_rules = baseline.get("protected_rules", [])
+    if not isinstance(baseline_rules, list):
+        baseline_rules = []
+    baseline_files = baseline.get("protected", {}) if isinstance(baseline.get("protected"), dict) else {}
+    current_files = dict(observed.get("protected", {}))
+    if not current_rules and not baseline_rules and not baseline_files:
+        return [], current_files
+    if not has_baseline_field:
+        # 已有旧基线首次启用 protected 时，先核对一次当前受保护范围。
+        return sorted(current_files) or current_rules, current_files
+    removed_targets = [name for name in baseline_files if name not in current_files
+                       and not matches(name, policy.get("ignore", []))]
+    if removed_targets:
+        # 即使规则中移除了某条保护路径，在推进基线前仍追踪原受保护文件的实际内容变化。
+        current_files.update(fingerprints(root, removed_targets))
+    changed = sorted(name for name in (set(baseline_files) | set(current_files))
+                     if baseline_files.get(name) != current_files.get(name))
+    if current_rules != baseline_rules:
+        for item in sorted(set(current_rules) ^ set(baseline_rules)):
+            if item not in changed:
+                changed.append(item)
+    return changed, current_files
+
+
+def protected_fingerprint(policy: dict, effective_protected: dict[str, str | None], baseline: dict) -> str:
+    comparison = {"root": baseline["root"], "scope": baseline["scope"],
+                  "baseline_rules": baseline.get("protected_rules", []),
+                  "baseline_protected": baseline.get("protected", {}),
+                  "rules": list(policy.get("protected", [])),
+                  "protected": effective_protected}
+    if "revision" in baseline:
+        comparison["baseline_revision"] = baseline["revision"]
+    return workflow.digest(comparison)
+
+
 def assess(root: Path, policy: dict, baseline: dict, observed: dict) -> dict:
     errors, warnings = [], []
+    policy_changed = workflow.digest(policy) != baseline["policy_hash"]
+    if policy_changed:
+        warnings.append(f"仓库规则已相对基线变更（{baseline['policy']}）；请核对是否放宽了归属、忽略或更新约束。")
     added = sorted(set(observed["files"]) - set(baseline["files"]))
     for name in added:
         if not matches(name, policy["paths"]):
@@ -332,10 +380,18 @@ def assess(root: Path, policy: dict, baseline: dict, observed: dict) -> dict:
                             and review["reason"].strip()
                             and review.get("fingerprint") == review_fingerprint(rule, observed, baseline)):
             errors.append("更新义务 " + rule["id"] + "：更新或说明无需更新的理由：" + ", ".join(pending))
+    pending_guard, effective_protected = protected_state(root, policy, baseline, observed)
+    guard_review = reviews.get(PROTECTED_REVIEW, {})
+    if pending_guard and not (isinstance(guard_review, dict) and isinstance(guard_review.get("reason"), str)
+                              and guard_review["reason"].strip()
+                              and guard_review.get("fingerprint")
+                              == protected_fingerprint(policy, effective_protected, baseline)):
+        errors.append("受保护基线已变更（确认未放宽验收标准后用 review --protected --reason 说明依据）："
+                      + ", ".join(pending_guard))
     return {"ready": not errors, "errors": errors, "warnings": warnings,
             "added": added, "checked_rules": len(policy.get("updates", [])),
             "scope": baseline["scope"], "git_origin": baseline["git_origin"],
-            "policy_changed": workflow.digest(policy) != baseline["policy_hash"]}
+            "policy_changed": policy_changed}
 
 
 def check(root: Path, policy_name: str = POLICY, *, scope: str | None = None) -> dict:
@@ -353,6 +409,7 @@ def record_baseline(root: Path, policy_name: str, policy: dict, observed: dict, 
                               "revision": uuid4().hex,
                               "policy_hash": workflow.digest(policy),
                               "rule_hashes": {r["id"]: workflow.digest(r) for r in policy.get("updates", [])},
+                              "protected_rules": list(policy.get("protected", [])),
                               **observed})
 
 
@@ -422,25 +479,40 @@ def switch_scope(root: Path, policy_name: str, scope: str, next_scope: str, *, s
             "git_origin": git_origin(root), "message": f"已切换工作线。旧基线和核对记录归档在 {archive_path}。"}
 
 
-def review(root: Path, policy_name: str, rule_id: str | None, reason: str, *, scope: str | None = None) -> dict:
+def review(root: Path, policy_name: str, rule_id: str | None, reason: str, *, scope: str | None = None,
+           protected: bool = False) -> dict:
     root = root.resolve()
-    if not rule_id or not rule_id.strip():
-        raise workflow.WorkflowError("review 命令需要用 --rule 指定更新规则 ID。")
+    if protected and rule_id and rule_id.strip():
+        raise workflow.WorkflowError("review 命令不能同时指定 --rule 和 --protected。")
+    if not protected and (not rule_id or not rule_id.strip()):
+        raise workflow.WorkflowError("review 命令需要用 --rule 指定更新规则 ID，或用 --protected 核对受保护基线。")
     if not reason.strip():
-        raise workflow.WorkflowError("需要说明为何当前输入变化不要求修改文档。")
+        raise workflow.WorkflowError(
+            "需要说明受保护基线变更的依据（确认未放宽验收标准）。"
+            if protected else "需要说明为何当前输入变化不要求修改文档。"
+        )
     policy = load_policy(root, policy_name)
     baseline = load_baseline(root, policy_name, scope)
-    rule = next((r for r in policy.get("updates", []) if r["id"] == rule_id), None)
-    if rule is None:
-        raise workflow.WorkflowError("没有此更新规则：" + rule_id)
     observed = observe(root, policy)
-    if not pending_documents(rule, baseline, observed):
-        raise workflow.WorkflowError("此规则没有待核对的文档，无需重复记录。")
+    if protected:
+        pending_guard, effective_protected = protected_state(root, policy, baseline, observed)
+        if not pending_guard:
+            raise workflow.WorkflowError("当前没有待核对的受保护基线变更，无需重复记录。")
+        target_key = PROTECTED_REVIEW
+        fingerprint = protected_fingerprint(policy, effective_protected, baseline)
+    else:
+        rule = next((r for r in policy.get("updates", []) if r["id"] == rule_id), None)
+        if rule is None:
+            raise workflow.WorkflowError("没有此更新规则：" + str(rule_id))
+        if not pending_documents(rule, baseline, observed):
+            raise workflow.WorkflowError("此规则没有待核对的文档，无需重复记录。")
+        target_key = str(rule_id)
+        fingerprint = review_fingerprint(rule, observed, baseline)
     path = workflow.safe_path(root, REVIEWS, no_symlinks=True)
     reviews = load_json(root, REVIEWS) if path.exists() else {}
-    reviews[rule_id] = {"reason": reason.strip(), "fingerprint": review_fingerprint(rule, observed, baseline)}
+    reviews[target_key] = {"reason": reason.strip(), "fingerprint": fingerprint}
     workflow.write_json(path, reviews)
-    return {"ready": True, "message": "已记录核对理由；后续相关输入或文档变化会使其失效。"}
+    return {"ready": True, "message": "已记录核对理由；后续相关输入、文档或受保护基线变化会使其失效。"}
 
 
 def main() -> int:
@@ -452,6 +524,7 @@ def main() -> int:
     parser.add_argument("--next-scope", help="switch-scope 接入的新工作线。")
     parser.add_argument("--state", help="可选状态记录路径；供 switch-scope 核对自定义记录的 repository_scope。")
     parser.add_argument("--rule")
+    parser.add_argument("--protected", action="store_true", help="review 命令核对受保护基线路径变更。")
     parser.add_argument("--reason", default="")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -464,11 +537,14 @@ def main() -> int:
         state_name = workflow.path_text(args.state) if args.state else None
         if args.state and args.command != "switch-scope":
             raise workflow.WorkflowError("--state 只用于 switch-scope。")
+        if args.protected and args.command != "review":
+            raise workflow.WorkflowError("--protected 只用于 review。")
         if args.root is None and args.command != "adopt":
             root = repository_context_root(root, policy_name)
         if args.command == "review":
             rule = workflow.path_text(args.rule) if args.rule else None
-            result = review(root, policy_name, rule, workflow.path_text(args.reason), scope=scope)
+            result = review(root, policy_name, rule, workflow.path_text(args.reason), scope=scope,
+                            protected=args.protected)
         elif args.command == "switch-scope":
             if not args.next_scope or not args.next_scope.strip():
                 raise workflow.WorkflowError("switch-scope 需要 --next-scope。")

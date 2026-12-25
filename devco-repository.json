@@ -60,5 +60,10 @@
       "documents": ["references/helpers-and-hooks.md"]
     }
   ],
+  "protected": [
+    "devco-repository.json",
+    ".github/workflows/",
+    "evals/scenarios.json"
+  ],
   "ignore": []
 }

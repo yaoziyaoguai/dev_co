@@ -48,13 +48,15 @@
   "updates": [
     {"id": "public-api", "inputs": ["src/api/"], "documents": ["docs/api.md"]}
   ],
+  "protected": ["devco-repository.json", "pyproject.toml"],
   "ignore": ["runtime/"]
 }
 ```
 
 - 路径相对项目根。尾随 `/` 表示目录及其后代，否则精确匹配文件；不使用 glob。`paths` 给新增文件提供归属，必要的新依赖声明/配置文件也按职责补入；无需逐个登记源码文件。
 - `required` 列出完成当前增量时必须存在的入口。`links` 只列要核对的资料，默认检查相对文件链接（含引用式定义），跳过代码示例、网址和站点根路径。设置 `"check_anchors": true` 后，同时核对同页及跨页的本地 Markdown 锚点，支持 ATX 标题和 `<a id/name>`。标题按本地规则生成锚点，链接取显示文字，紧邻中文的成对斜体下划线会被去掉。跨渲染器约定不一致时可使用显式 HTML 锚点。省略该字段或设为 `false` 沿用文件路径检查。
-- `updates` 只声明值得强制核对的输入→文档关系，输入和文档须为项目内真实文件（不跟随符号链接；如需跳过软链可列入 `ignore`）。输入内容、新增/删除或该条规则定义变化时，相关文档须相对基线有内容变化，或记录明确的无需更新理由。只改目录职责说明不触发无关规则；新增/更换关联文档而旧基线没有它的摘要时，不能推断已经更新，须明确 review。语义准确性仍由 agent 对照需求判断；改了几个字不证明文档正确。
+- `updates` 只声明值得强制核对的输入→文档关系（`id` 不得使用保留名 `@protected`），输入和文档须为项目内真实文件（不跟随符号链接；如需跳过软链可列入 `ignore`）。输入内容、新增/删除或该条规则定义变化时，相关文档须相对基线有内容变化，或记录明确的无需更新理由。只改目录职责说明不触发无关规则；新增/更换关联文档而旧基线没有它的摘要时，不能推断已经更新，须明确 review。语义准确性仍由 agent 对照需求判断；改了几个字不证明文档正确。
+- 可选 `protected` 声明不应在修复中途被静默放宽的验收与工程基线路径（如类型/lint/测试配置、CI 工作流或 `devco-repository.json` 自身，同样须为项目内真实文件，不跟随符号链接）。受保护文件发生新增、修改、删除，或相对基线调整/移除 `protected` 规则本身时，`check` 和 `gate` 会阻断，须核实未降低验收标准后用 `review --protected --reason` 记录具体依据；后续再次改动会使该核对记录失效。
 - 接入前列出的旧文件不因不符合新布局而失败；旧断链记录为已知遗留，后续新断链（含移动目标导致旧入口断链）失败。已声明的必需入口及更新文档缺失仍失败。并行出现的无关文件先核对归属，不擅自移动/删除或归责。
 - 文件清单排除常见工具缓存和显式 `ignore`，Git 仓库还沿用 Git ignore。规则文件应纳入项目版本管理；基线、核对理由和运行证据位于本地 `.project-workflow/`，按项目惯例忽略。检查只枚举文件名，内容读取限于声明的输入和资料，不扫描整个老项目源码或运行产物。
 
@@ -71,6 +73,11 @@ python3 "$SKILL_ROOT/scripts/repository_check.py" review --root "$PROJECT_ROOT" 
   --scope "$DEVCO_SCOPE" \
   --rule public-api --reason "仅调整内部缓存；请求、响应和调用方式保持原契约。"
 
+# 确有合理原因修改受保护基线配置时，核实未放宽验收标准后记录依据。
+python3 "$SKILL_ROOT/scripts/repository_check.py" review --root "$PROJECT_ROOT" \
+  --scope "$DEVCO_SCOPE" \
+  --protected --reason "升级严格类型检查开关并补充对应回归测试，未放宽既有规则。"
+
 # 增量完成后推进基线；存在检查失败时拒绝推进。
 python3 "$SKILL_ROOT/scripts/repository_check.py" checkpoint --root "$PROJECT_ROOT" --scope "$DEVCO_SCOPE"
 ```
@@ -83,7 +90,7 @@ python3 "$SKILL_ROOT/scripts/repository_check.py" checkpoint --root "$PROJECT_RO
 
 一个工作树只有一个活动基线。schema 2 绑定项目根、规则路径、scope 和 Git 分支/提交来源，并保存规则与输入/文档摘要。scope 由 agent 从当前任务记录传入，表示有意义的开发工作线，不是路径过滤器；实际文件范围由规则决定。同任务中的小修、补资料和普通提交继续使用原 scope，不按每轮对话重新 adopt。
 
-同分支普通提交可以继续，但基线提交必须仍是当前 HEAD 的祖先。分支切换、改写/回退导致来源不再延续、Git 与非 Git 状态改变或 scope 不符均报错。空 Git 仓库到同分支首个提交可以继续。规则改变后仍以旧快照核对，`policy_changed` 只报告变化，不自动接纳现状或重建基线。
+同分支普通提交可以继续，但基线提交必须仍是当前 HEAD 的祖先。分支切换、改写/回退导致来源不再延续、Git 与非 Git 状态改变或 scope 不符均报错。空 Git 仓库到同分支首个提交可以继续。规则改变后仍以旧快照核对，`policy_changed` 会在 `check` 与 `gate` 的 `warnings` 中显式报告变化，不自动接纳现状或重建基线。
 
 不同工作线优先使用已有独立 checkout/worktree。确需同根换 scope 时，先完成原工作线的功能或人工验收，再在下一轮修改前运行。
 

@@ -404,6 +404,105 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("--rule", json.loads(result.stderr)["error"])
         self.assertFalse((self.root / repository.REVIEWS).exists())
 
+    def test_policy_change_surfaces_warning_in_check_and_cli_output(self):
+        self.adopt()
+        self.policy["paths"]["src/"] = "产品实现与核心模块"
+        self.write(repository.POLICY, json.dumps(self.policy, ensure_ascii=False))
+        result = self.check()
+        self.assertTrue(result["ready"])
+        self.assertTrue(result["policy_changed"])
+        self.assertTrue(any("仓库规则已相对基线变更" in w for w in result["warnings"]))
+        cli = subprocess.run([sys.executable, str(SCRIPTS / "repository_check.py"), "check",
+                              "--root", str(self.root), "--scope", "work"],
+                             capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertIn("仓库规则已相对基线变更", cli.stdout)
+        self.assertTrue(repository.checkpoint(self.root, scope="work")["ready"])
+        after = self.check()
+        self.assertFalse(after["policy_changed"])
+        self.assertEqual(after["warnings"], [])
+
+    def test_protected_baselines_block_edits_deletions_and_rule_removal_bypass(self):
+        self.write("tsconfig.json", '{"strict": true}\n')
+        self.write(".github/workflows/ci.yml", "name: ci\n")
+        self.policy["paths"]["tsconfig.json"] = "类型检查基线"
+        self.policy["paths"][".github/workflows/"] = "CI 基线"
+        self.policy["protected"] = ["tsconfig.json", ".github/workflows/"]
+        self.adopt()
+        self.assertTrue(self.check()["ready"])
+
+        # 修改受保护文件阻断，显式 --protected 核对后放行，再次修改立即使旧核对失效。
+        self.write("tsconfig.json", '{"strict": true, "noImplicitOverride": true}\n')
+        blocked = self.check()
+        self.assertFalse(blocked["ready"])
+        self.assertIn("tsconfig.json", " ".join(blocked["errors"]))
+        cli_review = subprocess.run(
+            [sys.executable, str(SCRIPTS / "repository_check.py"), "review", "--root", str(self.root),
+             "--scope", "work", "--protected", "--reason", "启用更严格的类型检查，未放宽既有断言。"],
+            capture_output=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(cli_review.returncode, 0, cli_review.stderr)
+        self.assertTrue(self.check()["ready"])
+        self.write("tsconfig.json", '{"strict": false}\n')
+        self.assertFalse(self.check()["ready"])
+        self.write("tsconfig.json", '{"strict": true}\n')
+        self.assertTrue(self.check()["ready"])
+
+        # 删除受保护目录下的文件同样阻断。
+        (self.root / ".github/workflows/ci.yml").unlink()
+        deleted = self.check()
+        self.assertFalse(deleted["ready"])
+        self.assertIn(".github/workflows/ci.yml", " ".join(deleted["errors"]))
+        self.write(".github/workflows/ci.yml", "name: ci\n")
+        self.assertTrue(self.check()["ready"])
+
+        # 试图清空 protected 规则绕过检查仍会阻断；核对移除规则后若再改原受保护文件，旧核对依然失效。
+        self.policy["protected"] = []
+        self.write(repository.POLICY, json.dumps(self.policy, ensure_ascii=False))
+        bypass = self.check()
+        self.assertFalse(bypass["ready"])
+        self.assertIn("受保护基线已变更", " ".join(bypass["errors"]))
+        repository.review(self.root, repository.POLICY, None, "迁移至根级共享配置前核对。",
+                          scope="work", protected=True)
+        self.assertTrue(self.check()["ready"])
+        self.write("tsconfig.json", '{"strict": false}\n')
+        self.assertFalse(self.check()["ready"])
+
+    def test_protected_cli_validation_and_legacy_schema2_compatibility(self):
+        self.policy["updates"].append({"id": "@protected", "inputs": ["src/"], "documents": ["README.md"]})
+        with self.assertRaisesRegex(workflow.WorkflowError, "@protected"):
+            self.adopt()
+        self.policy["updates"].pop()
+        self.adopt()
+        # 模拟旧版 schema 2 基线（不含 protected 与 protected_rules 字段）。
+        baseline_path = self.root / repository.BASELINE
+        legacy = json.loads(baseline_path.read_text(encoding="utf-8"))
+        legacy.pop("protected", None)
+        legacy.pop("protected_rules", None)
+        baseline_path.write_text(json.dumps(legacy), encoding="utf-8")
+        self.assertTrue(self.check()["ready"])
+
+        # 在旧基线上首次开启 protected 要求核对一次，checkpoint 后写入新基线。
+        self.policy["protected"] = ["README.md"]
+        self.write(repository.POLICY, json.dumps(self.policy))
+        self.assertFalse(self.check()["ready"])
+        repository.review(self.root, repository.POLICY, None, "首次锁定入口基线。", scope="work", protected=True)
+        self.assertTrue(repository.checkpoint(self.root, scope="work")["ready"])
+        self.assertTrue(self.check()["ready"])
+
+        # 参数互斥与误用校验。
+        with self.assertRaisesRegex(workflow.WorkflowError, "没有待核对的受保护基线"):
+            repository.review(self.root, repository.POLICY, None, "重复核对", scope="work", protected=True)
+        both = subprocess.run([sys.executable, str(SCRIPTS / "repository_check.py"), "review",
+                               "--root", str(self.root), "--scope", "work", "--rule", "usage",
+                               "--protected", "--reason", "conflict"],
+                              capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(both.returncode, 2)
+        wrong_cmd = subprocess.run([sys.executable, str(SCRIPTS / "repository_check.py"), "check",
+                                    "--root", str(self.root), "--scope", "work", "--protected"],
+                                   capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(wrong_cmd.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

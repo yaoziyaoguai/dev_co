@@ -247,7 +247,7 @@ python3 scripts/repository_check.py --help
 python3 scripts/workflow_hooks.py --help
 ```
 
-已有记录的接入格式和可选 Hook 配置见[辅助脚本说明](references/helpers-and-hooks.md)。新记录默认按相关内容判断功能证据是否过期；检查依赖 Git 版本或分支时使用 `freshness: git`，旧记录省略该字段仍保持严格模式。Git 目录输入遵循跟踪/ignore 规则，显式真实文件优先，执行位及选中链接的实际依赖也参与核对；无 Git 项目可声明输出排除范围。仓库规则设置 `"check_anchors": true` 可同时检查本地 Markdown 锚点。
+已有记录的接入格式和可选 Hook 配置见[辅助脚本说明](references/helpers-and-hooks.md)。新记录默认按相关内容判断功能证据是否过期；检查依赖 Git 版本或分支时使用 `freshness: git`，旧记录省略该字段仍保持严格模式。Git 目录输入遵循跟踪/ignore 规则，显式真实文件优先，执行位及选中链接的实际依赖也参与核对；无 Git 项目可声明输出排除范围。仓库规则设置 `"check_anchors": true` 可同时检查本地 Markdown 锚点，设置 `"protected"` 可保护测试/类型配置、CI 或规则自身不被静默改松。
 
 独立的“候选想法”段落默认可以更新而不重跑检查，采纳后须移入有效决定。自定义进展标题用 `non_intent_sections`，与仅控制摘要的 `brief_sections` 分开。旧意图/文件指纹会失效一次，只需重跑原有相关检查。
 
@@ -311,7 +311,7 @@ python3 -m unittest discover -s tests -v
 LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 python3 -m unittest discover -s tests -v
 ```
 
-标准库测试覆盖状态兼容、证据失效与复用、进程与信号清理、文件和软链边界、敏感路径与配置模板规则、仓库基线、安装与宿主 Hook 字节预算（当前 Linux 下默认 UTF-8 与严格 ASCII 环境各通过全部 187 项，仓库自举规则核对 0 失效引用）。修改路由规则时，按[行为评测说明](evals/README.md)在目标宿主选跑合成场景，检查 Agent 的实际动作和产物。各版本在 Codex CLI 与 Claude Code 上的真实会话实测及跨平台回归结果见[历次宿主与回归验证记录](docs/verification-history.md)。
+标准库测试覆盖状态兼容、证据失效与复用、进程与信号清理、文件和软链边界、敏感路径与配置模板规则、仓库基线（含受保护验收基线）、安装与宿主 Hook 字节预算（默认 UTF-8 与严格 ASCII 双环境共 191 项测试，仓库自举规则核对 0 失效引用）。修改路由规则时，按[行为评测说明](evals/README.md)在目标宿主选跑合成场景，检查 Agent 的实际动作和产物。各版本在 Codex CLI 与 Claude Code 上的真实会话实测及跨平台回归结果见[历次宿主与回归验证记录](docs/verification-history.md)。
 
 `dev_co` 的下划线是有意保留的命名。一些仅允许连字符的通用模板校验器会拒绝它，上述两个宿主已验证可以加载。
 
